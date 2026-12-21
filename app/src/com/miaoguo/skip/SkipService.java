@@ -60,8 +60,8 @@ import java.util.Map;
  */
 public class SkipService extends AccessibilityService {
 
-    /** 开屏期：App 切前台后多久之内才允许动作。45 秒，覆盖冷启动慢、广告出来晚的。 */
-    private static final long SPLASH_MS = 45000L;
+    /** 开屏期：从桌面启动后多久之内才允许动作。20 秒足够覆盖广告加载，又不会拖到用户正常操作。 */
+    private static final long SPLASH_MS = 20000L;
     /** 点击后等多久复查。要短——广告按钮随时可能变得可点，查得慢就慢一拍。 */
     private static final long VERIFY_DELAY_MS = 250L;
     /** 同一次开屏最多点几次。广告按钮可能要等动画结束才响应，所以给够次数。 */
@@ -149,18 +149,28 @@ public class SkipService extends AccessibilityService {
                     foregroundAt.clear();
                     foregroundAt.put(pkg, now);
                 }
-                // 只有「从一个 App 换到另一个 App」才算新开屏。
-                // 同一个 App 内部弹个窗，不应该把 20 秒窗口重新计时，否则会越拖越晚。
-                // 注意：桌面也算一次切换，否则「退出再进同一个 App」会被当成同一次开屏。
+                // 只有「从桌面 / 最近任务切过来」才算开屏。
+                //
+                // 从别的 App 跳过来的（分享面板、深链、支付、商品详情），说明用户正在
+                // 做一件具体的事——这种场景里到处是「关闭」「X」「返回」，一律不碰。
+                // 这一条是 1.7.2 加的最重要的保险：相册分享、拼多多商品页、支付宝
+                // 支付页被误点，全是「App 到 App」的切换触发的。
                 if (!pkg.equals(lastForegroundPkg)) {
+                    final String prevPkg = lastForegroundPkg;
                     lastForegroundPkg = pkg;
                     if (isSystemPackage(pkg) || pkg.equals(getPackageName()) || isBlocked(pkg)) {
-                        // 桌面 / 状态栏 / 自己的界面 / 排除名单 —— 本次开屏作废，别再轮询下去
+                        // 桌面 / 状态栏 / 自己的界面 / 排除名单 —— 本次开屏作废
                         if (splashPkg != null) {
                             settle();
                         }
-                    } else {
+                    } else if (prevPkg == null || isSystemPackage(prevPkg)) {
+                        // 从桌面、最近任务、锁屏过来的：这才像「启动一个 App」
                         startSplash(pkg, now);
+                    } else {
+                        // 从另一个 App 跳过来的：不当成开屏
+                        if (splashPkg != null) {
+                            settle();
+                        }
                     }
                 }
             }
@@ -601,9 +611,10 @@ public class SkipService extends AccessibilityService {
         if (s.startsWith("skip")) {
             return true;
         }
-        // 关闭 / 關閉 + 短后缀：关闭、关闭奇秀、关闭广告、关闭此广告。
-        // 不做「单独的关闭」以外的放宽——长度上限 6 个字。
-        if ((s.startsWith("关闭") || s.startsWith("關閉")) && s.length() <= 6) {
+        // 只认「关闭广告」这类明确的广告关闭词。
+        // 1.7.2 之前是「关闭 + 任意短后缀」，结果把分享页左上角的「关闭」、
+        // 商品页的「X」、支付页的返回全当成广告按钮点了——代价太大，收回来。
+        if (s.startsWith("关闭广告") || s.startsWith("關閉廣告") || s.startsWith("关闭此广告")) {
             return true;
         }
         return false;
